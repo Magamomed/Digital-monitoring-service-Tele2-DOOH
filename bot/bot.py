@@ -1,0 +1,174 @@
+# bot/bot.py
+import os
+import asyncio
+import aiohttp
+from aiogram import Bot, Dispatcher
+from aiogram.filters import Command
+from aiogram.types import Message, BufferedInputFile
+from dotenv import load_dotenv
+from typing import Dict, List
+
+load_dotenv()
+
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+BACKEND_URL = os.getenv("BACKEND_URL")  # e.g. http://your-server:8000
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+CHAT_IDS: set[int] = set()
+PREV_STATUS: Dict[str, dict] = {}
+
+
+async def backend_get(path: str):
+    url = f"{BACKEND_URL}{path}"
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                raise Exception(await resp.text())
+            return await resp.json()
+
+
+def remember_chat(message: Message):
+    if message.chat and message.chat.id:
+        CHAT_IDS.add(message.chat.id)
+
+
+@dp.message(Command("start"))
+async def start(message: Message):
+    remember_chat(message)
+    await message.answer("Привет! Команды:\n/status\n/screen <id>\n/log <id>")
+
+
+@dp.message(Command("status"))
+async def status(message: Message):
+    remember_chat(message)
+    try:
+        screens = await backend_get("/api/status")
+    except Exception as ex:
+        return await message.answer(f"Ошибка запроса backend: {ex}")
+
+    if not screens:
+        return await message.answer("Нет зарегистрированных экранов.")
+
+    lines = []
+    for s in screens:
+        emoji = "🟢" if s["online"] and s["software_running"] else "🔴"
+        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`)")
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
+
+
+@dp.message(Command("log"))
+async def log_cmd(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /log <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        s = await backend_get(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Не удалось получить логи: {ex}")
+
+    sys_log = s.get("system_log_tail", "")
+    people_log = s.get("people_log_tail", "")
+
+    if not sys_log and not people_log:
+        return await message.answer("Логи пустые.")
+
+    # Шлём хвосты логов файлами
+    if sys_log:
+        data = sys_log.encode("utf-8", errors="ignore")
+        await message.answer_document(
+            BufferedInputFile(data, filename=f"{screen_id}_system_log.txt"),
+            caption="System log tail",
+        )
+
+    if people_log:
+        data = people_log.encode("utf-8", errors="ignore")
+        await message.answer_document(
+            BufferedInputFile(data, filename=f"{screen_id}_people_log.txt"),
+            caption="People log tail",
+        )
+
+
+@dp.message(Command("screen"))
+async def screen(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /screen <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        s = await backend_get(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Экран не найден: {ex}")
+
+    emoji = "🟢" if s["online"] and s["software_running"] else "🔴"
+
+    sys_log = s.get("system_log_tail", "")[-1500:]
+    people_log = s.get("people_log_tail", "")[-1500:]
+
+    text = (
+        f"{emoji} *{s['screen_id']}*\n\n"
+        f"online: `{s['online']}`\n"
+        f"software_running: `{s['software_running']}`\n"
+        f"last heartbeat: `{s['last_heartbeat']}`\n\n"
+        f"*System log:*\n```{sys_log}```\n\n"
+        f"*People log:*\n```{people_log}```"
+    )
+
+    await message.answer(text, parse_mode="Markdown")
+
+
+async def poll_alerts(interval: int = 20):
+    global PREV_STATUS
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            screens: List[dict] = await backend_get("/api/status")
+        except Exception:
+            continue
+
+        for s in screens:
+            screen_id = s["screen_id"]
+            ok_now = s["online"] and s["software_running"]
+            prev = PREV_STATUS.get(screen_id)
+            prev_ok = prev["online"] and prev["software_running"] if prev else None
+
+            if prev_ok is True and not ok_now:
+                reasons = []
+                if not s["online"]:
+                    reasons.append("экран офлайн")
+                if not s["software_running"]:
+                    reasons.append("ПО не работает")
+                reason_text = "; ".join(reasons) if reasons else "причина неизвестна"
+                msg = f"⚠️ Экран {screen_id} упал: {reason_text}. Посмотрите логи: /log {screen_id}"
+                for chat_id in CHAT_IDS:
+                    try:
+                        await bot.send_message(chat_id, msg)
+                    except Exception:
+                        pass
+
+            if prev_ok is False and ok_now:
+                msg = f"🟢 Экран {screen_id} восстановился: онлайн, ПО запущено."
+                for chat_id in CHAT_IDS:
+                    try:
+                        await bot.send_message(chat_id, msg)
+                    except Exception:
+                        pass
+
+            PREV_STATUS[screen_id] = s
+
+
+async def main():
+    asyncio.create_task(poll_alerts())
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
