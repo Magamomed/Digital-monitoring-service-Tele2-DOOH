@@ -181,6 +181,7 @@ async def poll_alerts(interval: int = 20):
             prev_ok = prev["online"] and prev["software_running"] if prev else None
             prev_cam_issue = prev.get("camera_issue") if prev else None
             prev_cam_devices = prev.get("camera_issue_devices") if prev else None
+            prev_cam_alert_sent = prev.get("camera_alert_sent") if prev else False
 
             if prev_ok is True and not ok_now:
                 reasons = []
@@ -206,26 +207,37 @@ async def poll_alerts(interval: int = 20):
                     except Exception:
                         pass
 
-            if (prev_cam_issue is False or prev_cam_issue is None) and cam_issue_now:
-                device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
-                msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
-                logger.warning("Camera alert %s devices=%s", screen_id, cam_devices_now)
-                for chat_id in target_chats:
-                    try:
-                        await bot.send_message(chat_id, msg)
-                    except Exception:
-                        pass
+            camera_alert_sent = prev_cam_alert_sent
 
-            if prev_cam_issue and not cam_issue_now:
-                device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
-                msg = f"🟢 {device_text} восстановились на {screen_id}."
-                logger.info("Camera recovered %s devices=%s", screen_id, prev_cam_devices or cam_devices_now)
-                for chat_id in target_chats:
-                    try:
-                        await bot.send_message(chat_id, msg)
-                    except Exception:
-                        pass
+            if cam_issue_now:
+                should_alert_camera = (prev_cam_issue is False or prev_cam_issue is None or not prev_cam_alert_sent)
+                if should_alert_camera:
+                    device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
+                    msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
+                    logger.warning("Camera alert %s devices=%s targets=%s", screen_id, cam_devices_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                                camera_alert_sent = True
+                            except Exception:
+                                pass
+                    else:
+                        logger.warning("Camera alert %s skipped: no target chats registered", screen_id)
+            else:
+                if prev_cam_issue:
+                    device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
+                    msg = f"🟢 {device_text} восстановились на {screen_id}."
+                    logger.info("Camera recovered %s devices=%s targets=%s", screen_id, prev_cam_devices or cam_devices_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                            except Exception:
+                                pass
+                camera_alert_sent = False
 
+            s["camera_alert_sent"] = camera_alert_sent
             PREV_STATUS[screen_id] = s
 
 
