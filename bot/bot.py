@@ -8,6 +8,7 @@ from aiogram.types import Message, BufferedInputFile
 from dotenv import load_dotenv
 from typing import Dict, List
 import logging
+import time
 
 load_dotenv()
 
@@ -182,6 +183,7 @@ async def poll_alerts(interval: int = 20):
             prev_cam_issue = prev.get("camera_issue") if prev else None
             prev_cam_devices = prev.get("camera_issue_devices") if prev else None
             prev_cam_alert_sent = prev.get("camera_alert_sent") if prev else False
+            prev_cam_alert_ts = prev.get("camera_alert_ts") if prev else 0.0
 
             if prev_ok is True and not ok_now:
                 reasons = []
@@ -208,9 +210,15 @@ async def poll_alerts(interval: int = 20):
                         pass
 
             camera_alert_sent = prev_cam_alert_sent
+            camera_alert_ts = prev_cam_alert_ts
 
             if cam_issue_now:
-                should_alert_camera = (prev_cam_issue is False or prev_cam_issue is None or not prev_cam_alert_sent)
+                should_alert_camera = (
+                    prev_cam_issue is False
+                    or prev_cam_issue is None
+                    or not prev_cam_alert_sent
+                    or (time.time() - prev_cam_alert_ts) > 300  # дублируем раз в 5 мин при длительной проблеме
+                )
                 if should_alert_camera:
                     device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
                     msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
@@ -220,6 +228,7 @@ async def poll_alerts(interval: int = 20):
                             try:
                                 await bot.send_message(chat_id, msg)
                                 camera_alert_sent = True
+                                camera_alert_ts = time.time()
                             except Exception:
                                 pass
                     else:
@@ -236,8 +245,10 @@ async def poll_alerts(interval: int = 20):
                             except Exception:
                                 pass
                 camera_alert_sent = False
+                camera_alert_ts = 0.0
 
             s["camera_alert_sent"] = camera_alert_sent
+            s["camera_alert_ts"] = camera_alert_ts
             PREV_STATUS[screen_id] = s
 
 
