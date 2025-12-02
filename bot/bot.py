@@ -1,27 +1,35 @@
 # bot/bot.py
+# Телеграм‑бот мониторинга: статус экранов, логи, алерты по падению ПО и камерам/HDMI.
+
 import os
 import asyncio
 import aiohttp
+import logging
+import time
+from typing import Dict, List, Iterable
+
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
 from aiogram.types import Message, BufferedInputFile
 from dotenv import load_dotenv
-from typing import Dict, List
-import logging
-import time
 
 load_dotenv()
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-BACKEND_URL = os.getenv("BACKEND_URL")  # e.g. http://your-server:8000
+BACKEND_URL = os.getenv("BACKEND_URL")  # например, https://digital-monitoring-service.onrender.com
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
 CHAT_IDS: set[int] = set()
-CHAT_TYPES: Dict[int, str] = {}
-PREV_STATUS: Dict[str, dict] = {}
+CHAT_TYPES: Dict[int, str] = {}  # chat_id -> type (private/group/supergroup/...)
+PREV_STATUS: Dict[str, dict] = {}  # screen_id -> последнее состояние
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("bot")
+
+
+# -------------------- HTTP обёртки --------------------
 
 
 async def backend_get(path: str):
@@ -32,6 +40,7 @@ async def backend_get(path: str):
                 raise Exception(await resp.text())
             return await resp.json()
 
+
 async def backend_delete(path: str):
     url = f"{BACKEND_URL}{path}"
     async with aiohttp.ClientSession() as session:
@@ -41,11 +50,39 @@ async def backend_delete(path: str):
             return await resp.json()
 
 
+# -------------------- Утилиты --------------------
+
+
 def remember_chat(message: Message):
+    """Запоминаем чат, чтобы слать алерты (игнорируем личку по умолчанию)."""
     if message.chat and message.chat.id:
         CHAT_IDS.add(message.chat.id)
         if message.chat.type:
             CHAT_TYPES[message.chat.id] = message.chat.type
+
+
+def _detect_device_from_alert(line: str) -> Iterable[str]:
+    """Определяем устройство по строке лога (подстраховка, если бек не передал camera_issue_devices)."""
+    l = line.lower()
+    devices = set()
+    if "device 0" in l or "usb" in l:
+        devices.add("USB")
+    if "device 1" in l or "hdmi" in l:
+        devices.add("HDMI")
+    return devices
+
+
+def infer_devices(camera_issue_devices: List[str], camera_alerts: List[str]) -> List[str]:
+    """Возвращает список устройств из бекенда, иначе пытается угадать по тексту алертов."""
+    if camera_issue_devices:
+        return camera_issue_devices
+    inferred = set()
+    for line in camera_alerts or []:
+        inferred.update(_detect_device_from_alert(line))
+    return sorted(inferred)
+
+
+# -------------------- Команды --------------------
 
 
 @dp.message(Command("start"))
@@ -109,23 +146,6 @@ async def log_cmd(message: Message):
         )
 
 
-@dp.message(Command("forget"))
-async def forget_cmd(message: Message):
-    args = message.text.split(maxsplit=1)
-    if len(args) < 2:
-        return await message.answer("Укажи экран: /forget <screen_id>")
-
-    remember_chat(message)
-    screen_id = args[1]
-
-    try:
-        await backend_delete(f"/api/screen/{screen_id}")
-    except Exception as ex:
-        return await message.answer(f"Не удалось удалить экран: {ex}")
-
-    await message.answer(f"Экран {screen_id} удален из списка.")
-
-
 @dp.message(Command("screen"))
 async def screen(message: Message):
     args = message.text.split(maxsplit=1)
@@ -149,6 +169,7 @@ async def screen(message: Message):
         f"{emoji} *{s['screen_id']}*\n\n"
         f"online: `{s['online']}`\n"
         f"software_running: `{s['software_running']}`\n"
+        f"camera_issue: `{s.get('camera_issue', False)}` ({', '.join(s.get('camera_issue_devices', []))})\n"
         f"last heartbeat: `{s['last_heartbeat']}`\n\n"
         f"*System log:*\n```{sys_log}```\n\n"
         f"*People log:*\n```{people_log}```"
@@ -157,7 +178,28 @@ async def screen(message: Message):
     await message.answer(text, parse_mode="Markdown")
 
 
+@dp.message(Command("forget"))
+async def forget_cmd(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /forget <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        await backend_delete(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Не удалось удалить экран: {ex}")
+
+    await message.answer(f"Экран {screen_id} удален из списка.")
+
+
+# -------------------- Алерты --------------------
+
+
 async def poll_alerts(interval: int = 20):
+    """Периодически опрашиваем /api/status и шлём алерты в группы."""
     global PREV_STATUS
     while True:
         await asyncio.sleep(interval)
@@ -168,16 +210,14 @@ async def poll_alerts(interval: int = 20):
             continue
 
         # отправляем алерты только в чаты-группы/каналы, не в личку; если нет групп, шлем всем
-        target_chats = [
-            cid for cid in CHAT_IDS if CHAT_TYPES.get(cid) != "private"
-        ] or list(CHAT_IDS)
+        target_chats = [cid for cid in CHAT_IDS if CHAT_TYPES.get(cid) != "private"] or list(CHAT_IDS)
         logger.info("poll_alerts: %s screens, targets=%s", len(screens), target_chats)
 
         for s in screens:
             screen_id = s["screen_id"]
             ok_now = s["online"] and s["software_running"]
             cam_issue_now = s.get("camera_issue", False)
-            cam_devices_now = s.get("camera_issue_devices", [])
+            cam_devices_now = infer_devices(s.get("camera_issue_devices", []), s.get("camera_alerts", []))
             prev = PREV_STATUS.get(screen_id)
             prev_ok = prev["online"] and prev["software_running"] if prev else None
             prev_cam_issue = prev.get("camera_issue") if prev else None
@@ -209,6 +249,7 @@ async def poll_alerts(interval: int = 20):
                     except Exception:
                         pass
 
+            # --- Камеры/HDMI ---
             camera_alert_sent = prev_cam_alert_sent
             camera_alert_ts = prev_cam_alert_ts
 
@@ -217,7 +258,7 @@ async def poll_alerts(interval: int = 20):
                     prev_cam_issue is False
                     or prev_cam_issue is None
                     or not prev_cam_alert_sent
-                    or (time.time() - prev_cam_alert_ts) > 300  # дублируем раз в 5 мин при длительной проблеме
+                    or (time.time() - prev_cam_alert_ts) > 300  # дублируем раз в 5 минут при длительной проблеме
                 )
                 if should_alert_camera:
                     device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
@@ -247,9 +288,13 @@ async def poll_alerts(interval: int = 20):
                 camera_alert_sent = False
                 camera_alert_ts = 0.0
 
+            s["camera_issue_devices"] = cam_devices_now
             s["camera_alert_sent"] = camera_alert_sent
             s["camera_alert_ts"] = camera_alert_ts
             PREV_STATUS[screen_id] = s
+
+
+# -------------------- Точка входа --------------------
 
 
 async def main():
