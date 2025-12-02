@@ -1,6 +1,6 @@
 # backend/main.py
 from datetime import datetime, timedelta
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -22,6 +22,9 @@ class Heartbeat(BaseModel):
     software_running: bool
     system_log_tail: str
     people_log_tail: str
+    camera_issue: bool = False
+    camera_alerts: Optional[List[str]] = None
+    camera_issue_devices: Optional[List[str]] = None
 
 
 @app.post("/api/heartbeat")
@@ -33,6 +36,9 @@ def heartbeat(hb: Heartbeat):
         "software_running": hb.software_running,
         "system_log_tail": hb.system_log_tail,
         "people_log_tail": hb.people_log_tail,
+        "camera_issue": hb.camera_issue,
+        "camera_alerts": hb.camera_alerts or [],
+        "camera_issue_devices": hb.camera_issue_devices or [],
         "last_heartbeat": now,
     }
     return {"ok": True, "timestamp": now}
@@ -50,6 +56,8 @@ def status():
             "hostname": s["hostname"],
             "online": online,
             "software_running": s["software_running"],
+            "camera_issue": s.get("camera_issue", False),
+            "camera_issue_devices": s.get("camera_issue_devices", []),
             "last_heartbeat": s["last_heartbeat"],
         })
 
@@ -68,4 +76,16 @@ def screen_detail(screen_id: str):
     return {
         **s,
         "online": online,
+        "camera_issue": s.get("camera_issue", False),
+        "camera_alerts": s.get("camera_alerts", []),
+        "camera_issue_devices": s.get("camera_issue_devices", []),
     }
+
+
+@app.delete("/api/screen/{screen_id}")
+def screen_delete(screen_id: str):
+    """Remove screen from in-memory registry."""
+    if screen_id not in screens:
+        raise HTTPException(404, "Screen not found")
+    screens.pop(screen_id, None)
+    return {"ok": True, "screen_id": screen_id}
