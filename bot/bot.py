@@ -16,6 +16,7 @@ BACKEND_URL = os.getenv("BACKEND_URL")  # e.g. http://your-server:8000
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 CHAT_IDS: set[int] = set()
+CHAT_TYPES: Dict[int, str] = {}
 PREV_STATUS: Dict[str, dict] = {}
 
 
@@ -27,16 +28,26 @@ async def backend_get(path: str):
                 raise Exception(await resp.text())
             return await resp.json()
 
+async def backend_delete(path: str):
+    url = f"{BACKEND_URL}{path}"
+    async with aiohttp.ClientSession() as session:
+        async with session.delete(url) as resp:
+            if resp.status != 200:
+                raise Exception(await resp.text())
+            return await resp.json()
+
 
 def remember_chat(message: Message):
     if message.chat and message.chat.id:
         CHAT_IDS.add(message.chat.id)
+        if message.chat.type:
+            CHAT_TYPES[message.chat.id] = message.chat.type
 
 
 @dp.message(Command("start"))
 async def start(message: Message):
     remember_chat(message)
-    await message.answer("Привет! Команды:\n/status\n/screen <id>\n/log <id>")
+    await message.answer("Привет! Команды:\n/status\n/screen <id>\n/log <id>\n/forget <id>")
 
 
 @dp.message(Command("status"))
@@ -94,6 +105,23 @@ async def log_cmd(message: Message):
         )
 
 
+@dp.message(Command("forget"))
+async def forget_cmd(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /forget <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        await backend_delete(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Не удалось удалить экран: {ex}")
+
+    await message.answer(f"Экран {screen_id} удален из списка.")
+
+
 @dp.message(Command("screen"))
 async def screen(message: Message):
     args = message.text.split(maxsplit=1)
@@ -134,11 +162,20 @@ async def poll_alerts(interval: int = 20):
         except Exception:
             continue
 
+        # отправляем алерты только в чаты-группы/каналы, не в личку; если нет групп, шлем всем
+        target_chats = [
+            cid for cid in CHAT_IDS if CHAT_TYPES.get(cid) != "private"
+        ] or list(CHAT_IDS)
+
         for s in screens:
             screen_id = s["screen_id"]
             ok_now = s["online"] and s["software_running"]
+            cam_issue_now = s.get("camera_issue", False)
+            cam_devices_now = s.get("camera_issue_devices", [])
             prev = PREV_STATUS.get(screen_id)
             prev_ok = prev["online"] and prev["software_running"] if prev else None
+            prev_cam_issue = prev.get("camera_issue") if prev else None
+            prev_cam_devices = prev.get("camera_issue_devices") if prev else None
 
             if prev_ok is True and not ok_now:
                 reasons = []
@@ -148,7 +185,7 @@ async def poll_alerts(interval: int = 20):
                     reasons.append("ПО не работает")
                 reason_text = "; ".join(reasons) if reasons else "причина неизвестна"
                 msg = f"⚠️ Экран {screen_id} упал: {reason_text}. Посмотрите логи: /log {screen_id}"
-                for chat_id in CHAT_IDS:
+                for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
                     except Exception:
@@ -156,7 +193,25 @@ async def poll_alerts(interval: int = 20):
 
             if prev_ok is False and ok_now:
                 msg = f"🟢 Экран {screen_id} восстановился: онлайн, ПО запущено."
-                for chat_id in CHAT_IDS:
+                for chat_id in target_chats:
+                    try:
+                        await bot.send_message(chat_id, msg)
+                    except Exception:
+                        pass
+
+            if (prev_cam_issue is False or prev_cam_issue is None) and cam_issue_now:
+                device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
+                msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
+                for chat_id in target_chats:
+                    try:
+                        await bot.send_message(chat_id, msg)
+                    except Exception:
+                        pass
+
+            if prev_cam_issue and not cam_issue_now:
+                device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
+                msg = f"🟢 {device_text} восстановились на {screen_id}."
+                for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
                     except Exception:
