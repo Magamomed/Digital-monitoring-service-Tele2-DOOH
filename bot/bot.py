@@ -7,6 +7,7 @@ from aiogram.filters import Command
 from aiogram.types import Message, BufferedInputFile
 from dotenv import load_dotenv
 from typing import Dict, List
+import logging
 
 load_dotenv()
 
@@ -18,6 +19,8 @@ dp = Dispatcher()
 CHAT_IDS: set[int] = set()
 CHAT_TYPES: Dict[int, str] = {}
 PREV_STATUS: Dict[str, dict] = {}
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("bot")
 
 
 async def backend_get(path: str):
@@ -160,12 +163,14 @@ async def poll_alerts(interval: int = 20):
         try:
             screens: List[dict] = await backend_get("/api/status")
         except Exception:
+            logger.exception("Failed to fetch /api/status")
             continue
 
         # отправляем алерты только в чаты-группы/каналы, не в личку; если нет групп, шлем всем
         target_chats = [
             cid for cid in CHAT_IDS if CHAT_TYPES.get(cid) != "private"
         ] or list(CHAT_IDS)
+        logger.info("poll_alerts: %s screens, targets=%s", len(screens), target_chats)
 
         for s in screens:
             screen_id = s["screen_id"]
@@ -185,6 +190,7 @@ async def poll_alerts(interval: int = 20):
                     reasons.append("ПО не работает")
                 reason_text = "; ".join(reasons) if reasons else "причина неизвестна"
                 msg = f"⚠️ Экран {screen_id} упал: {reason_text}. Посмотрите логи: /log {screen_id}"
+                logger.warning("Alert down: %s (%s)", screen_id, reason_text)
                 for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
@@ -193,6 +199,7 @@ async def poll_alerts(interval: int = 20):
 
             if prev_ok is False and ok_now:
                 msg = f"🟢 Экран {screen_id} восстановился: онлайн, ПО запущено."
+                logger.info("Alert up: %s", screen_id)
                 for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
@@ -202,6 +209,7 @@ async def poll_alerts(interval: int = 20):
             if (prev_cam_issue is False or prev_cam_issue is None) and cam_issue_now:
                 device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
                 msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
+                logger.warning("Camera alert %s devices=%s", screen_id, cam_devices_now)
                 for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
@@ -211,6 +219,7 @@ async def poll_alerts(interval: int = 20):
             if prev_cam_issue and not cam_issue_now:
                 device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
                 msg = f"🟢 {device_text} восстановились на {screen_id}."
+                logger.info("Camera recovered %s devices=%s", screen_id, prev_cam_devices or cam_devices_now)
                 for chat_id in target_chats:
                     try:
                         await bot.send_message(chat_id, msg)
