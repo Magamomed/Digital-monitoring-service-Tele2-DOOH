@@ -105,7 +105,9 @@ async def status(message: Message):
     lines = []
     for s in screens:
         emoji = "🟢" if s["online"] and s["software_running"] else "🔴"
-        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`)")
+        cam_flag = " CAM" if s.get("camera_issue") else ""
+        hdmi_flag = " HDMI" if s.get("hdmi_issue") else ""
+        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`){cam_flag}{hdmi_flag}")
 
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
@@ -170,6 +172,7 @@ async def screen(message: Message):
         f"online: `{s['online']}`\n"
         f"software_running: `{s['software_running']}`\n"
         f"camera_issue: `{s.get('camera_issue', False)}` ({', '.join(s.get('camera_issue_devices', []))})\n"
+        f"hdmi_issue: `{s.get('hdmi_issue', False)}` ({'; '.join(s.get('hdmi_connectors', [])) or 'n/a'})\n"
         f"last heartbeat: `{s['last_heartbeat']}`\n\n"
         f"*System log:*\n```{sys_log}```\n\n"
         f"*People log:*\n```{people_log}```"
@@ -218,12 +221,17 @@ async def poll_alerts(interval: int = 20):
             ok_now = s["online"] and s["software_running"]
             cam_issue_now = s.get("camera_issue", False)
             cam_devices_now = infer_devices(s.get("camera_issue_devices", []), s.get("camera_alerts", []))
+            hdmi_issue_now = s.get("hdmi_issue", False)
+            hdmi_connectors_now = s.get("hdmi_connectors", [])
             prev = PREV_STATUS.get(screen_id)
             prev_ok = prev["online"] and prev["software_running"] if prev else None
             prev_cam_issue = prev.get("camera_issue") if prev else None
             prev_cam_devices = prev.get("camera_issue_devices") if prev else None
             prev_cam_alert_sent = prev.get("camera_alert_sent") if prev else False
             prev_cam_alert_ts = prev.get("camera_alert_ts") if prev else 0.0
+            prev_hdmi_issue = prev.get("hdmi_issue") if prev else None
+            prev_hdmi_alert_sent = prev.get("hdmi_alert_sent") if prev else False
+            prev_hdmi_alert_ts = prev.get("hdmi_alert_ts") if prev else 0.0
 
             if prev_ok is True and not ok_now:
                 reasons = []
@@ -291,6 +299,45 @@ async def poll_alerts(interval: int = 20):
             s["camera_issue_devices"] = cam_devices_now
             s["camera_alert_sent"] = camera_alert_sent
             s["camera_alert_ts"] = camera_alert_ts
+
+            # HDMI alerts
+            hdmi_alert_sent = prev_hdmi_alert_sent
+            hdmi_alert_ts = prev_hdmi_alert_ts
+            if hdmi_issue_now:
+                should_alert_hdmi = (
+                    prev_hdmi_issue is False
+                    or prev_hdmi_issue is None
+                    or not prev_hdmi_alert_sent
+                    or (time.time() - prev_hdmi_alert_ts) > 300
+                )
+                if should_alert_hdmi:
+                    details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "нет статуса"
+                    msg = f"⚠️ HDMI проблема на {screen_id}: {details}"
+                    logger.warning("HDMI alert %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                                hdmi_alert_sent = True
+                                hdmi_alert_ts = time.time()
+                            except Exception:
+                                pass
+            else:
+                if prev_hdmi_issue:
+                    details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "статус не получен"
+                    msg = f"✅ HDMI восстановлен на {screen_id}: {details}"
+                    logger.info("HDMI recovered %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                            except Exception:
+                                pass
+                hdmi_alert_sent = False
+                hdmi_alert_ts = 0.0
+
+            s["hdmi_alert_sent"] = hdmi_alert_sent
+            s["hdmi_alert_ts"] = hdmi_alert_ts
             PREV_STATUS[screen_id] = s
 
 
