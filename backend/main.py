@@ -25,6 +25,9 @@ class Heartbeat(BaseModel):
     camera_issue: bool = False
     camera_alerts: Optional[List[str]] = None
     camera_issue_devices: Optional[List[str]] = None
+    hdmi_issue: bool = False
+    hdmi_alerts: Optional[List[str]] = None
+    hdmi_connectors: Optional[List[str]] = None
 
 
 @app.post("/api/heartbeat")
@@ -39,6 +42,9 @@ def heartbeat(hb: Heartbeat):
         "camera_issue": hb.camera_issue,
         "camera_alerts": hb.camera_alerts or [],
         "camera_issue_devices": hb.camera_issue_devices or [],
+        "hdmi_issue": hb.hdmi_issue,
+        "hdmi_alerts": hb.hdmi_alerts or [],
+        "hdmi_connectors": hb.hdmi_connectors or [],
         "last_heartbeat": now,
     }
     return {"ok": True, "timestamp": now}
@@ -58,6 +64,8 @@ def status():
             "software_running": s["software_running"],
             "camera_issue": s.get("camera_issue", False),
             "camera_issue_devices": s.get("camera_issue_devices", []),
+            "hdmi_issue": s.get("hdmi_issue", False),
+            "hdmi_connectors": s.get("hdmi_connectors", []),
             "last_heartbeat": s["last_heartbeat"],
         })
 
@@ -79,6 +87,9 @@ def screen_detail(screen_id: str):
         "camera_issue": s.get("camera_issue", False),
         "camera_alerts": s.get("camera_alerts", []),
         "camera_issue_devices": s.get("camera_issue_devices", []),
+        "hdmi_issue": s.get("hdmi_issue", False),
+        "hdmi_alerts": s.get("hdmi_alerts", []),
+        "hdmi_connectors": s.get("hdmi_connectors", []),
     }
 
 
