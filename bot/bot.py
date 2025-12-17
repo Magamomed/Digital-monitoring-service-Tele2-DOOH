@@ -1,5 +1,5 @@
 # bot/bot.py
-# Телеграм‑бот мониторинга: статус экранов, логи, алерты по падению ПО и камерам/HDMI.
+# Телеграм‑бот мониторинга: статус экранов, логи, алерты по падению ПО и камерам/HDMI (отдельные блоки).
 
 import os
 import asyncio
@@ -67,8 +67,6 @@ def _detect_device_from_alert(line: str) -> Iterable[str]:
     devices = set()
     if "device 0" in l or "usb" in l:
         devices.add("USB")
-    if "device 1" in l or "hdmi" in l:
-        devices.add("HDMI")
     return devices
 
 
@@ -257,7 +255,7 @@ async def poll_alerts(interval: int = 20):
                     except Exception:
                         pass
 
-            # --- Камеры/HDMI ---
+            # --- Камеры (USB) ---
             camera_alert_sent = prev_cam_alert_sent
             camera_alert_ts = prev_cam_alert_ts
 
@@ -269,7 +267,7 @@ async def poll_alerts(interval: int = 20):
                     or (time.time() - prev_cam_alert_ts) > 300  # дублируем раз в 5 минут при длительной проблеме
                 )
                 if should_alert_camera:
-                    device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
+                    device_text = ", ".join(cam_devices_now) if cam_devices_now else "USB камера"
                     msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
                     logger.warning("Camera alert %s devices=%s targets=%s", screen_id, cam_devices_now, target_chats)
                     if target_chats:
@@ -284,7 +282,7 @@ async def poll_alerts(interval: int = 20):
                         logger.warning("Camera alert %s skipped: no target chats registered", screen_id)
             else:
                 if prev_cam_issue:
-                    device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
+                    device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "USB камера"
                     msg = f"🟢 {device_text} восстановились на {screen_id}."
                     logger.info("Camera recovered %s devices=%s targets=%s", screen_id, prev_cam_devices or cam_devices_now, target_chats)
                     if target_chats:

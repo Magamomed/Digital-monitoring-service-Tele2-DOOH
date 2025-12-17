@@ -16,6 +16,17 @@ app = FastAPI(title="Digital Monitoring Backend")
 screens: Dict[str, dict] = {}
 
 
+def _sanitize_camera_devices(camera_issue: bool, devices: Optional[List[str]]) -> List[str]:
+    """Keep only USB as a camera device; HDMI issues are reported separately."""
+    cleaned: List[str] = []
+    for dev in devices or []:
+        if str(dev).strip().upper() == "USB":
+            cleaned.append("USB")
+    if camera_issue and not cleaned:
+        cleaned = ["USB"]
+    return list(dict.fromkeys(cleaned))
+
+
 class Heartbeat(BaseModel):
     screen_id: str
     hostname: str
@@ -33,6 +44,7 @@ class Heartbeat(BaseModel):
 @app.post("/api/heartbeat")
 def heartbeat(hb: Heartbeat):
     now = datetime.utcnow()
+    camera_devices = _sanitize_camera_devices(hb.camera_issue, hb.camera_issue_devices)
     screens[hb.screen_id] = {
         "screen_id": hb.screen_id,
         "hostname": hb.hostname,
@@ -41,7 +53,7 @@ def heartbeat(hb: Heartbeat):
         "people_log_tail": hb.people_log_tail,
         "camera_issue": hb.camera_issue,
         "camera_alerts": hb.camera_alerts or [],
-        "camera_issue_devices": hb.camera_issue_devices or [],
+        "camera_issue_devices": camera_devices,
         "hdmi_issue": hb.hdmi_issue,
         "hdmi_alerts": hb.hdmi_alerts or [],
         "hdmi_connectors": hb.hdmi_connectors or [],
