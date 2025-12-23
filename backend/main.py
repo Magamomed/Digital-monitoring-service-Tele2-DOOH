@@ -55,6 +55,8 @@ def init_db():
                     hdmi_issue BOOLEAN DEFAULT 0,
                     hdmi_alerts TEXT,
                     hdmi_connectors TEXT,
+                    external_ip TEXT,
+                    modem_info TEXT,
                     last_heartbeat TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -102,6 +104,8 @@ class Heartbeat(BaseModel):
     hdmi_issue: bool = False
     hdmi_alerts: Optional[List[str]] = None
     hdmi_connectors: Optional[List[str]] = None
+    external_ip: Optional[str] = None
+    modem_info: Optional[dict] = None
 
 
 def _json_loads(raw: Optional[str], fallback):
@@ -124,6 +128,8 @@ def _parse_ts(value: Optional[str]) -> Optional[datetime]:
 
 
 def _row_to_screen(row: sqlite3.Row) -> dict:
+    external_ip = row["external_ip"] if "external_ip" in row.keys() else None
+    modem_info_raw = row["modem_info"] if "modem_info" in row.keys() else None
     return {
         "screen_id": row["screen_id"],
         "hostname": row["hostname"],
@@ -136,6 +142,8 @@ def _row_to_screen(row: sqlite3.Row) -> dict:
         "hdmi_issue": bool(row["hdmi_issue"]),
         "hdmi_alerts": _json_loads(row["hdmi_alerts"], []),
         "hdmi_connectors": _json_loads(row["hdmi_connectors"], []),
+        "external_ip": external_ip,
+        "modem_info": _json_loads(modem_info_raw, {}),
         "last_heartbeat": row["last_heartbeat"],
         "updated_at": row["updated_at"],
     }
@@ -158,6 +166,7 @@ def heartbeat(hb: Heartbeat):
     camera_devices_json = json.dumps(camera_devices, ensure_ascii=False)
     hdmi_alerts_json = json.dumps(hb.hdmi_alerts or [], ensure_ascii=False)
     hdmi_connectors_json = json.dumps(hb.hdmi_connectors or [], ensure_ascii=False)
+    modem_info_json = json.dumps(hb.modem_info or {}, ensure_ascii=False)
     history_details = {
         "screen_id": hb.screen_id,
         "hostname": hb.hostname,
@@ -168,6 +177,8 @@ def heartbeat(hb: Heartbeat):
         "hdmi_issue": hb.hdmi_issue,
         "hdmi_alerts": hb.hdmi_alerts or [],
         "hdmi_connectors": hb.hdmi_connectors or [],
+        "external_ip": hb.external_ip,
+        "modem_info": hb.modem_info or {},
         "status": status_value,
         "timestamp": now,
     }
@@ -180,9 +191,10 @@ def heartbeat(hb: Heartbeat):
                     screen_id, hostname, software_running, system_log_tail, people_log_tail,
                     camera_issue, camera_alerts, camera_issue_devices,
                     hdmi_issue, hdmi_alerts, hdmi_connectors,
+                    external_ip, modem_info,
                     last_heartbeat, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(screen_id) DO UPDATE SET
                     hostname=excluded.hostname,
                     software_running=excluded.software_running,
@@ -194,6 +206,8 @@ def heartbeat(hb: Heartbeat):
                     hdmi_issue=excluded.hdmi_issue,
                     hdmi_alerts=excluded.hdmi_alerts,
                     hdmi_connectors=excluded.hdmi_connectors,
+                    external_ip=excluded.external_ip,
+                    modem_info=excluded.modem_info,
                     last_heartbeat=excluded.last_heartbeat,
                     updated_at=excluded.updated_at
                 """,
@@ -209,6 +223,8 @@ def heartbeat(hb: Heartbeat):
                     hb.hdmi_issue,
                     hdmi_alerts_json,
                     hdmi_connectors_json,
+                    hb.external_ip,
+                    modem_info_json,
                     now,
                     now,
                 ),
@@ -259,6 +275,7 @@ def status():
                 "camera_issue_devices": screen.get("camera_issue_devices", []),
                 "hdmi_issue": screen.get("hdmi_issue", False),
                 "hdmi_connectors": screen.get("hdmi_connectors", []),
+                "external_ip": screen.get("external_ip"),
                 "last_heartbeat": screen["last_heartbeat"],
             }
         )
