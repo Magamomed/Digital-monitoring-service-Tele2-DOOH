@@ -1,19 +1,82 @@
-# backend/main.py
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import List, Optional
 
+import json
+import logging
+import os
+import sqlite3
+
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from dotenv import load_dotenv
-import os
 
 load_dotenv()
 
-HEARTBEAT_TTL = int(os.getenv("HEARTBEAT_TTL", 90))  # сек
+logger = logging.getLogger("digital_monitoring_backend")
+if not logger.handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+BASE_DIR = Path(__file__).resolve().parent
+BACKEND_DB_PATH = Path(
+    os.getenv("BACKEND_DB_PATH") or (BASE_DIR / "backend_monitoring.db")
+)
+
+HEARTBEAT_TTL = int(os.getenv("HEARTBEAT_TTL", 90))
+
 app = FastAPI(title="Digital Monitoring Backend")
 
-# Псевдо-БД: память процесса
-screens: Dict[str, dict] = {}
+
+def get_connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(BACKEND_DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    """Create SQLite schema for screen state and heartbeat history."""
+    try:
+        with sqlite3.connect(BACKEND_DB_PATH, check_same_thread=False) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS screens (
+                    screen_id TEXT PRIMARY KEY,
+                    hostname TEXT NOT NULL,
+                    software_running BOOLEAN NOT NULL,
+                    system_log_tail TEXT,
+                    people_log_tail TEXT,
+                    camera_issue BOOLEAN DEFAULT 0,
+                    camera_alerts TEXT,
+                    camera_issue_devices TEXT,
+                    hdmi_issue BOOLEAN DEFAULT 0,
+                    hdmi_alerts TEXT,
+                    hdmi_connectors TEXT,
+                    last_heartbeat TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS heartbeat_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    screen_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    details TEXT
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_heartbeat_history_screen_id ON heartbeat_history(screen_id)"
+            )
+    except Exception:
+        logger.exception("Failed to initialize SQLite database at %s", BACKEND_DB_PATH)
+        raise
 
 
 def _sanitize_camera_devices(camera_issue: bool, devices: Optional[List[str]]) -> List[str]:
@@ -41,74 +104,205 @@ class Heartbeat(BaseModel):
     hdmi_connectors: Optional[List[str]] = None
 
 
+def _json_loads(raw: Optional[str], fallback):
+    if raw in (None, ""):
+        return fallback
+    try:
+        return json.loads(raw)
+    except Exception:
+        logger.exception("Failed to decode JSON from database, returning fallback")
+        return fallback
+
+
+def _parse_ts(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except Exception:
+        return None
+
+
+def _row_to_screen(row: sqlite3.Row) -> dict:
+    return {
+        "screen_id": row["screen_id"],
+        "hostname": row["hostname"],
+        "software_running": bool(row["software_running"]),
+        "system_log_tail": row["system_log_tail"] or "",
+        "people_log_tail": row["people_log_tail"] or "",
+        "camera_issue": bool(row["camera_issue"]),
+        "camera_alerts": _json_loads(row["camera_alerts"], []),
+        "camera_issue_devices": _json_loads(row["camera_issue_devices"], []),
+        "hdmi_issue": bool(row["hdmi_issue"]),
+        "hdmi_alerts": _json_loads(row["hdmi_alerts"], []),
+        "hdmi_connectors": _json_loads(row["hdmi_connectors"], []),
+        "last_heartbeat": row["last_heartbeat"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _calculate_status(hb: Heartbeat) -> str:
+    has_issue = hb.camera_issue or hb.hdmi_issue
+    if has_issue:
+        return "critical"
+    return "active" if hb.software_running else "inactive"
+
+
 @app.post("/api/heartbeat")
 def heartbeat(hb: Heartbeat):
-    now = datetime.utcnow()
+    now = datetime.utcnow().isoformat()
     camera_devices = _sanitize_camera_devices(hb.camera_issue, hb.camera_issue_devices)
-    screens[hb.screen_id] = {
+    status_value = _calculate_status(hb)
+
+    camera_alerts_json = json.dumps(hb.camera_alerts or [], ensure_ascii=False)
+    camera_devices_json = json.dumps(camera_devices, ensure_ascii=False)
+    hdmi_alerts_json = json.dumps(hb.hdmi_alerts or [], ensure_ascii=False)
+    hdmi_connectors_json = json.dumps(hb.hdmi_connectors or [], ensure_ascii=False)
+    history_details = {
         "screen_id": hb.screen_id,
         "hostname": hb.hostname,
         "software_running": hb.software_running,
-        "system_log_tail": hb.system_log_tail,
-        "people_log_tail": hb.people_log_tail,
         "camera_issue": hb.camera_issue,
-        "camera_alerts": hb.camera_alerts or [],
         "camera_issue_devices": camera_devices,
+        "camera_alerts": hb.camera_alerts or [],
         "hdmi_issue": hb.hdmi_issue,
         "hdmi_alerts": hb.hdmi_alerts or [],
         "hdmi_connectors": hb.hdmi_connectors or [],
-        "last_heartbeat": now,
+        "status": status_value,
+        "timestamp": now,
     }
+
+    try:
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO screens (
+                    screen_id, hostname, software_running, system_log_tail, people_log_tail,
+                    camera_issue, camera_alerts, camera_issue_devices,
+                    hdmi_issue, hdmi_alerts, hdmi_connectors,
+                    last_heartbeat, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(screen_id) DO UPDATE SET
+                    hostname=excluded.hostname,
+                    software_running=excluded.software_running,
+                    system_log_tail=excluded.system_log_tail,
+                    people_log_tail=excluded.people_log_tail,
+                    camera_issue=excluded.camera_issue,
+                    camera_alerts=excluded.camera_alerts,
+                    camera_issue_devices=excluded.camera_issue_devices,
+                    hdmi_issue=excluded.hdmi_issue,
+                    hdmi_alerts=excluded.hdmi_alerts,
+                    hdmi_connectors=excluded.hdmi_connectors,
+                    last_heartbeat=excluded.last_heartbeat,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    hb.screen_id,
+                    hb.hostname,
+                    hb.software_running,
+                    hb.system_log_tail,
+                    hb.people_log_tail,
+                    hb.camera_issue,
+                    camera_alerts_json,
+                    camera_devices_json,
+                    hb.hdmi_issue,
+                    hdmi_alerts_json,
+                    hdmi_connectors_json,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO heartbeat_history (screen_id, status, timestamp, details)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    hb.screen_id,
+                    status_value,
+                    now,
+                    json.dumps(history_details, ensure_ascii=False),
+                ),
+            )
+    except Exception:
+        logger.exception("Failed to persist heartbeat for %s", hb.screen_id)
+        raise HTTPException(500, "Database error")
+
     return {"ok": True, "timestamp": now}
 
 
 @app.get("/api/status")
 def status():
     now = datetime.utcnow()
+    try:
+        with get_connection() as conn:
+            rows = conn.execute("SELECT * FROM screens").fetchall()
+    except Exception:
+        logger.exception("Failed to read screens status")
+        raise HTTPException(500, "Database error")
+
     result = []
-
-    for s in screens.values():
-        online = (now - s["last_heartbeat"]) < timedelta(seconds=HEARTBEAT_TTL)
-        result.append({
-            "screen_id": s["screen_id"],
-            "hostname": s["hostname"],
-            "online": online,
-            "software_running": s["software_running"],
-            "camera_issue": s.get("camera_issue", False),
-            "camera_issue_devices": s.get("camera_issue_devices", []),
-            "hdmi_issue": s.get("hdmi_issue", False),
-            "hdmi_connectors": s.get("hdmi_connectors", []),
-            "last_heartbeat": s["last_heartbeat"],
-        })
-
+    for row in rows:
+        screen = _row_to_screen(row)
+        last_ts = _parse_ts(screen["last_heartbeat"])
+        online = False
+        if last_ts:
+            online = (now - last_ts) < timedelta(seconds=HEARTBEAT_TTL)
+        result.append(
+            {
+                "screen_id": screen["screen_id"],
+                "hostname": screen["hostname"],
+                "online": online,
+                "software_running": screen["software_running"],
+                "camera_issue": screen.get("camera_issue", False),
+                "camera_issue_devices": screen.get("camera_issue_devices", []),
+                "hdmi_issue": screen.get("hdmi_issue", False),
+                "hdmi_connectors": screen.get("hdmi_connectors", []),
+                "last_heartbeat": screen["last_heartbeat"],
+            }
+        )
     return result
 
 
 @app.get("/api/screen/{screen_id}")
 def screen_detail(screen_id: str):
-    if screen_id not in screens:
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM screens WHERE screen_id = ?", (screen_id,)
+            ).fetchone()
+    except Exception:
+        logger.exception("Failed to read screen %s", screen_id)
+        raise HTTPException(500, "Database error")
+
+    if row is None:
         raise HTTPException(404, "Screen not found")
 
-    s = screens[screen_id]
+    screen = _row_to_screen(row)
     now = datetime.utcnow()
-    online = (now - s["last_heartbeat"]) < timedelta(seconds=HEARTBEAT_TTL)
-
-    return {
-        **s,
-        "online": online,
-        "camera_issue": s.get("camera_issue", False),
-        "camera_alerts": s.get("camera_alerts", []),
-        "camera_issue_devices": s.get("camera_issue_devices", []),
-        "hdmi_issue": s.get("hdmi_issue", False),
-        "hdmi_alerts": s.get("hdmi_alerts", []),
-        "hdmi_connectors": s.get("hdmi_connectors", []),
-    }
+    last_ts = _parse_ts(screen["last_heartbeat"])
+    screen["online"] = (
+        (now - last_ts) < timedelta(seconds=HEARTBEAT_TTL) if last_ts else False
+    )
+    return screen
 
 
 @app.delete("/api/screen/{screen_id}")
 def screen_delete(screen_id: str):
-    """Remove screen from in-memory registry."""
-    if screen_id not in screens:
-        raise HTTPException(404, "Screen not found")
-    screens.pop(screen_id, None)
+    try:
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM screens WHERE screen_id = ?", (screen_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(404, "Screen not found")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to delete screen %s", screen_id)
+        raise HTTPException(500, "Database error")
+
     return {"ok": True, "screen_id": screen_id}
+
+
+# Ensure database schema exists on import/startup.
+init_db()
