@@ -86,7 +86,15 @@ def infer_devices(camera_issue_devices: List[str], camera_alerts: List[str]) -> 
 @dp.message(Command("start"))
 async def start(message: Message):
     remember_chat(message)
-    await message.answer("Привет! Команды:\n/status\n/screen <id>\n/log <id>\n/forget <id>")
+    await message.answer(
+        "Привет! Команды:\n"
+        "/status - список экранов\n"
+        "/screen <id> - детали\n"
+        "/log <id> - скачать логи\n"
+        "/getip <id> - IP для SSH\n"
+        "/listips - все IP\n"
+        "/forget <id> - удалить"
+    )
 
 
 @dp.message(Command("status"))
@@ -177,6 +185,110 @@ async def screen(message: Message):
     )
 
     await message.answer(text, parse_mode="Markdown")
+
+
+@dp.message(Command("getip"))
+async def getip_cmd(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /getip <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        s = await backend_get(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Экран не найден: {ex}")
+
+    external_ip = s.get("external_ip")
+    hostname = s.get("hostname", "unknown")
+    modem_info = s.get("modem_info", {})
+    last_heartbeat = s.get("last_heartbeat", "N/A")
+    online = s.get("online", False)
+
+    if not external_ip:
+        status_emoji = "🔴" if not online else "🟡"
+        return await message.answer(
+            f"{status_emoji} *Внешний IP не определен*\n\n"
+            f"Экран: `{screen_id}`\n"
+            f"Hostname: `{hostname}`\n"
+            f"Online: `{online}`\n"
+            f"Heartbeat: `{last_heartbeat}`\n\n"
+            f"_Возможные причины:_\n"
+            f"• Агент еще не отправил данные\n"
+            f"• USB модем не подключен\n"
+            f"• Нет интернет-соединения",
+            parse_mode="Markdown",
+        )
+
+    ssh_user = "predator"
+    ssh_cmd = f"ssh {ssh_user}@{external_ip}"
+
+    text = (
+        f"🟢 *Внешний IP для {screen_id}*\n\n"
+        f"📍 IP: `{external_ip}`\n"
+        f"💻 Hostname: `{hostname}`\n"
+        f"🕐 Обновлено: `{last_heartbeat}`\n"
+    )
+
+    if modem_info and isinstance(modem_info, dict):
+        text += "\n📡 *Модем:*\n"
+
+        if modem_info.get("usb_device"):
+            usb = modem_info["usb_device"]
+            if len(usb) > 60:
+                usb = usb[:60] + "..."
+            text += f"• USB: `{usb}`\n"
+
+        if modem_info.get("default_interface"):
+            text += f"• Интерфейс: `{modem_info['default_interface']}`\n"
+
+        if modem_info.get("local_ip"):
+            text += f"• Локальный IP: `{modem_info['local_ip']}`\n"
+
+        if modem_info.get("network_interfaces"):
+            ifaces = ", ".join(modem_info["network_interfaces"])
+            text += f"• Интерфейсы: `{ifaces}`\n"
+
+        if "internet_connected" in modem_info:
+            conn = "✓ Подключен" if modem_info["internet_connected"] else "✗ Отключен"
+            text += f"• Интернет: `{conn}`\n"
+
+        if modem_info.get("os"):
+            text += f"• ОС: `{modem_info['os']} {modem_info.get('os_release', '')}`\n"
+
+    text += f"\n🔑 *SSH:*\n```\n{ssh_cmd}\n```"
+
+    await message.answer(text, parse_mode="Markdown")
+
+
+@dp.message(Command("listips"))
+async def listips_cmd(message: Message):
+    """Показать IP всех экранов."""
+    remember_chat(message)
+
+    try:
+        screens = await backend_get("/api/status")
+    except Exception as ex:
+        return await message.answer(f"Ошибка: {ex}")
+
+    if not screens:
+        return await message.answer("Нет экранов.")
+
+    lines = ["🌐 *IP адреса:*\n"]
+
+    for s in screens:
+        screen_id = s["screen_id"]
+        external_ip = s.get("external_ip", "N/A")
+        online = "🟢" if s.get("online") else "🔴"
+
+        if external_ip and external_ip != "N/A":
+            lines.append(f"{online} *{screen_id}*: `{external_ip}`")
+        else:
+            lines.append(f"{online} *{screen_id}*: _не определен_")
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
 @dp.message(Command("forget"))
