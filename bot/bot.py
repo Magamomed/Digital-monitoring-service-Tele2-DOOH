@@ -180,20 +180,69 @@ async def screen(message: Message):
 
 @dp.message(Command("forget"))
 async def forget_cmd(message: Message):
-    args = message.text.split(maxsplit=1)
-    if len(args) < 2:
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2:
         return await message.answer("Укажи экран: /forget <screen_id>")
 
     remember_chat(message)
-    screen_id = args[1]
-
+    screen_id = parts[1].strip()
+    
+    # URL-encode специальных символов для HTTP запроса
+    from urllib.parse import quote
+    encoded_screen_id = quote(screen_id, safe='')
+    
     try:
-        await backend_delete(f"/api/screen/{screen_id}")
+        result = await backend_delete(f"/api/screen/{encoded_screen_id}")
+        
+        # Успешно удалено из БД
+        # Удаляем из локального кеша
+        if screen_id in PREV_STATUS:
+            del PREV_STATUS[screen_id]
+            logger.info("Removed %s from PREV_STATUS cache", screen_id)
+        
+        await message.answer(
+            f"✅ Экран `{screen_id}` удален из базы данных.",
+            parse_mode="Markdown"
+        )
+            
     except Exception as ex:
-        return await message.answer(f"Не удалось удалить экран: {ex}")
-
-    await message.answer(f"Экран {screen_id} удален из списка.")
-
+        error_msg = str(ex)
+        
+        # Если экран не найден в БД - всё равно пытаемся удалить из кеша
+        if "Not Found" in error_msg or "404" in error_msg:
+            was_in_cache = screen_id in PREV_STATUS
+            
+            if was_in_cache:
+                del PREV_STATUS[screen_id]
+                logger.info("Removed %s from PREV_STATUS cache (not in DB)", screen_id)
+            
+            # Показываем список доступных экранов
+            try:
+                screens = await backend_get("/api/status")
+                if screens:
+                    available = "\n".join([f"• `{s['screen_id']}`" for s in screens])
+                    cache_msg = " Удален из кеша бота." if was_in_cache else ""
+                    await message.answer(
+                        f"ℹ️ Экран `{screen_id}` не найден в базе данных.{cache_msg}\n\n"
+                        f"📋 Доступные экраны:\n{available}",
+                        parse_mode="Markdown"
+                    )
+                else:
+                    cache_msg = " Удален из кеша бота." if was_in_cache else ""
+                    await message.answer(
+                        f"ℹ️ Экран `{screen_id}` не найден в базе данных.{cache_msg}\n"
+                        f"База данных пуста.",
+                        parse_mode="Markdown"
+                    )
+            except:
+                cache_msg = " Удален из кеша бота." if was_in_cache else ""
+                await message.answer(
+                    f"ℹ️ Экран `{screen_id}` не найден в базе данных.{cache_msg}",
+                    parse_mode="Markdown"
+                )
+        else:
+            # Другая ошибка
+            await message.answer(f"❌ Ошибка удаления: {ex}")
 
 # -------------------- Алерты --------------------
 
