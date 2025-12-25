@@ -1,5 +1,5 @@
 # bot/bot.py
-# Телеграм‑бот мониторинга: статус экранов, логи, алерты по падению ПО и камерам/HDMI.
+# Телеграм‑бот мониторинга: статус экранов, логи, алерты по падению ПО и камерам/HDMI (отдельные блоки).
 
 import os
 import asyncio
@@ -67,8 +67,6 @@ def _detect_device_from_alert(line: str) -> Iterable[str]:
     devices = set()
     if "device 0" in l or "usb" in l:
         devices.add("USB")
-    if "device 1" in l or "hdmi" in l:
-        devices.add("HDMI")
     return devices
 
 
@@ -88,7 +86,15 @@ def infer_devices(camera_issue_devices: List[str], camera_alerts: List[str]) -> 
 @dp.message(Command("start"))
 async def start(message: Message):
     remember_chat(message)
-    await message.answer("Привет! Команды:\n/status\n/screen <id>\n/log <id>\n/forget <id>")
+    await message.answer(
+        "Привет! Команды:\n"
+        "/status - список экранов\n"
+        "/screen <id> - детали\n"
+        "/log <id> - скачать логи\n"
+        "/getip <id> - IP для SSH\n"
+        "/listips - все IP\n"
+        "/forget <id> - удалить"
+    )
 
 
 @dp.message(Command("status"))
@@ -105,7 +111,9 @@ async def status(message: Message):
     lines = []
     for s in screens:
         emoji = "🟢" if s["online"] and s["software_running"] else "🔴"
-        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`)")
+        cam_flag = " CAM" if s.get("camera_issue") else ""
+        hdmi_flag = " HDMI" if s.get("hdmi_issue") else ""
+        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`){cam_flag}{hdmi_flag}")
 
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
@@ -170,12 +178,117 @@ async def screen(message: Message):
         f"online: `{s['online']}`\n"
         f"software_running: `{s['software_running']}`\n"
         f"camera_issue: `{s.get('camera_issue', False)}` ({', '.join(s.get('camera_issue_devices', []))})\n"
+        f"hdmi_issue: `{s.get('hdmi_issue', False)}` ({'; '.join(s.get('hdmi_connectors', [])) or 'n/a'})\n"
         f"last heartbeat: `{s['last_heartbeat']}`\n\n"
         f"*System log:*\n```{sys_log}```\n\n"
         f"*People log:*\n```{people_log}```"
     )
 
     await message.answer(text, parse_mode="Markdown")
+
+
+@dp.message(Command("getip"))
+async def getip_cmd(message: Message):
+    args = message.text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Укажи экран: /getip <screen_id>")
+
+    remember_chat(message)
+    screen_id = args[1]
+
+    try:
+        s = await backend_get(f"/api/screen/{screen_id}")
+    except Exception as ex:
+        return await message.answer(f"Экран не найден: {ex}")
+
+    external_ip = s.get("external_ip")
+    hostname = s.get("hostname", "unknown")
+    modem_info = s.get("modem_info", {})
+    last_heartbeat = s.get("last_heartbeat", "N/A")
+    online = s.get("online", False)
+
+    if not external_ip:
+        status_emoji = "🔴" if not online else "🟡"
+        return await message.answer(
+            f"{status_emoji} *Внешний IP не определен*\n\n"
+            f"Экран: `{screen_id}`\n"
+            f"Hostname: `{hostname}`\n"
+            f"Online: `{online}`\n"
+            f"Heartbeat: `{last_heartbeat}`\n\n"
+            f"_Возможные причины:_\n"
+            f"• Агент еще не отправил данные\n"
+            f"• USB модем не подключен\n"
+            f"• Нет интернет-соединения",
+            parse_mode="Markdown",
+        )
+
+    ssh_user = "predator"
+    ssh_cmd = f"ssh {ssh_user}@{external_ip}"
+
+    text = (
+        f"🟢 *Внешний IP для {screen_id}*\n\n"
+        f"📍 IP: `{external_ip}`\n"
+        f"💻 Hostname: `{hostname}`\n"
+        f"🕐 Обновлено: `{last_heartbeat}`\n"
+    )
+
+    if modem_info and isinstance(modem_info, dict):
+        text += "\n📡 *Модем:*\n"
+
+        if modem_info.get("usb_device"):
+            usb = modem_info["usb_device"]
+            if len(usb) > 60:
+                usb = usb[:60] + "..."
+            text += f"• USB: `{usb}`\n"
+
+        if modem_info.get("default_interface"):
+            text += f"• Интерфейс: `{modem_info['default_interface']}`\n"
+
+        if modem_info.get("local_ip"):
+            text += f"• Локальный IP: `{modem_info['local_ip']}`\n"
+
+        if modem_info.get("network_interfaces"):
+            ifaces = ", ".join(modem_info["network_interfaces"])
+            text += f"• Интерфейсы: `{ifaces}`\n"
+
+        if "internet_connected" in modem_info:
+            conn = "✓ Подключен" if modem_info["internet_connected"] else "✗ Отключен"
+            text += f"• Интернет: `{conn}`\n"
+
+        if modem_info.get("os"):
+            text += f"• ОС: `{modem_info['os']} {modem_info.get('os_release', '')}`\n"
+
+    text += f"\n🔑 *SSH:*\n```\n{ssh_cmd}\n```"
+
+    await message.answer(text, parse_mode="Markdown")
+
+
+@dp.message(Command("listips"))
+async def listips_cmd(message: Message):
+    """Показать IP всех экранов."""
+    remember_chat(message)
+
+    try:
+        screens = await backend_get("/api/status")
+    except Exception as ex:
+        return await message.answer(f"Ошибка: {ex}")
+
+    if not screens:
+        return await message.answer("Нет экранов.")
+
+    lines = ["🌐 *IP адреса:*\n"]
+
+    for s in screens:
+        screen_id = s["screen_id"]
+        external_ip = s.get("external_ip", "N/A")
+        online = "🟢" if s.get("online") else "🔴"
+
+        if external_ip and external_ip != "N/A":
+            lines.append(f"{online} *{screen_id}*: `{external_ip}`")
+        else:
+            lines.append(f"{online} *{screen_id}*: _не определен_")
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
 @dp.message(Command("forget"))
@@ -267,12 +380,17 @@ async def poll_alerts(interval: int = 20):
             ok_now = s["online"] and s["software_running"]
             cam_issue_now = s.get("camera_issue", False)
             cam_devices_now = infer_devices(s.get("camera_issue_devices", []), s.get("camera_alerts", []))
+            hdmi_issue_now = s.get("hdmi_issue", False)
+            hdmi_connectors_now = s.get("hdmi_connectors", [])
             prev = PREV_STATUS.get(screen_id)
             prev_ok = prev["online"] and prev["software_running"] if prev else None
             prev_cam_issue = prev.get("camera_issue") if prev else None
             prev_cam_devices = prev.get("camera_issue_devices") if prev else None
             prev_cam_alert_sent = prev.get("camera_alert_sent") if prev else False
             prev_cam_alert_ts = prev.get("camera_alert_ts") if prev else 0.0
+            prev_hdmi_issue = prev.get("hdmi_issue") if prev else None
+            prev_hdmi_alert_sent = prev.get("hdmi_alert_sent") if prev else False
+            prev_hdmi_alert_ts = prev.get("hdmi_alert_ts") if prev else 0.0
 
             if prev_ok is True and not ok_now:
                 reasons = []
@@ -298,7 +416,7 @@ async def poll_alerts(interval: int = 20):
                     except Exception:
                         pass
 
-            # --- Камеры/HDMI ---
+            # --- Камеры (USB) ---
             camera_alert_sent = prev_cam_alert_sent
             camera_alert_ts = prev_cam_alert_ts
 
@@ -310,7 +428,7 @@ async def poll_alerts(interval: int = 20):
                     or (time.time() - prev_cam_alert_ts) > 300  # дублируем раз в 5 минут при длительной проблеме
                 )
                 if should_alert_camera:
-                    device_text = ", ".join(cam_devices_now) if cam_devices_now else "камера/HDMI"
+                    device_text = ", ".join(cam_devices_now) if cam_devices_now else "USB камера"
                     msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
                     logger.warning("Camera alert %s devices=%s targets=%s", screen_id, cam_devices_now, target_chats)
                     if target_chats:
@@ -325,7 +443,7 @@ async def poll_alerts(interval: int = 20):
                         logger.warning("Camera alert %s skipped: no target chats registered", screen_id)
             else:
                 if prev_cam_issue:
-                    device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "камера/HDMI"
+                    device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "USB камера"
                     msg = f"🟢 {device_text} восстановились на {screen_id}."
                     logger.info("Camera recovered %s devices=%s targets=%s", screen_id, prev_cam_devices or cam_devices_now, target_chats)
                     if target_chats:
@@ -340,6 +458,45 @@ async def poll_alerts(interval: int = 20):
             s["camera_issue_devices"] = cam_devices_now
             s["camera_alert_sent"] = camera_alert_sent
             s["camera_alert_ts"] = camera_alert_ts
+
+            # HDMI alerts
+            hdmi_alert_sent = prev_hdmi_alert_sent
+            hdmi_alert_ts = prev_hdmi_alert_ts
+            if hdmi_issue_now:
+                should_alert_hdmi = (
+                    prev_hdmi_issue is False
+                    or prev_hdmi_issue is None
+                    or not prev_hdmi_alert_sent
+                    or (time.time() - prev_hdmi_alert_ts) > 300
+                )
+                if should_alert_hdmi:
+                    details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "нет статуса"
+                    msg = f"⚠️ HDMI проблема на {screen_id}: {details}"
+                    logger.warning("HDMI alert %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                                hdmi_alert_sent = True
+                                hdmi_alert_ts = time.time()
+                            except Exception:
+                                pass
+            else:
+                if prev_hdmi_issue:
+                    details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "статус не получен"
+                    msg = f"✅ HDMI восстановлен на {screen_id}: {details}"
+                    logger.info("HDMI recovered %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
+                    if target_chats:
+                        for chat_id in target_chats:
+                            try:
+                                await bot.send_message(chat_id, msg)
+                            except Exception:
+                                pass
+                hdmi_alert_sent = False
+                hdmi_alert_ts = 0.0
+
+            s["hdmi_alert_sent"] = hdmi_alert_sent
+            s["hdmi_alert_ts"] = hdmi_alert_ts
             PREV_STATUS[screen_id] = s
 
 
