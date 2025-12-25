@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import unquote
 
 import json
 import logging
@@ -307,18 +308,37 @@ def screen_detail(screen_id: str):
 
 @app.delete("/api/screen/{screen_id}")
 def screen_delete(screen_id: str):
+    decoded_screen_id = unquote(screen_id)
+    logger.info(
+        "Delete request for screen_id='%s' (decoded='%s')",
+        screen_id,
+        decoded_screen_id,
+    )
+
     try:
         with get_connection() as conn:
-            cur = conn.execute("DELETE FROM screens WHERE screen_id = ?", (screen_id,))
+            all_screens = conn.execute("SELECT screen_id FROM screens").fetchall()
+            logger.info("Available screens in DB: %s", [row[0] for row in all_screens])
+
+            cur = conn.execute(
+                "DELETE FROM screens WHERE screen_id = ?", (decoded_screen_id,)
+            )
             if cur.rowcount == 0:
-                raise HTTPException(404, "Screen not found")
+                logger.warning("Screen '%s' not found in DB", decoded_screen_id)
+                raise HTTPException(404, f"Screen not found: {decoded_screen_id}")
+
+            conn.execute(
+                "DELETE FROM heartbeat_history WHERE screen_id = ?",
+                (decoded_screen_id,),
+            )
+            logger.info("Screen '%s' deleted successfully", decoded_screen_id)
     except HTTPException:
         raise
-    except Exception:
-        logger.exception("Failed to delete screen %s", screen_id)
-        raise HTTPException(500, "Database error")
+    except Exception as e:
+        logger.exception("Failed to delete screen '%s'", decoded_screen_id)
+        raise HTTPException(500, f"Database error: {str(e)}")
 
-    return {"ok": True, "screen_id": screen_id}
+    return {"ok": True, "screen_id": decoded_screen_id}
 
 
 # Ensure database schema exists on import/startup.

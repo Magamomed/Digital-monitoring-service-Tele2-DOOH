@@ -93,6 +93,7 @@ async def start(message: Message):
         "/log <id> - скачать логи\n"
         "/getip <id> - IP для SSH\n"
         "/listips - все IP\n"
+        "/listall - все экраны\n"
         "/forget <id> - удалить"
     )
 
@@ -291,6 +292,35 @@ async def listips_cmd(message: Message):
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
+@dp.message(Command("listall"))
+async def listall_cmd(message: Message):
+    """Показать все экраны с точными именами для удаления."""
+    remember_chat(message)
+
+    try:
+        screens = await backend_get("/api/status")
+    except Exception as ex:
+        return await message.answer(f"❌ Ошибка: {ex}")
+
+    if not screens:
+        return await message.answer("ℹ️ База данных пуста.")
+
+    lines = ["📋 **Все экраны в базе:**\n"]
+    for idx, s in enumerate(screens, 1):
+        screen_id = s["screen_id"]
+        hostname = s.get("hostname", "N/A")
+        online = "🟢" if s.get("online") else "🔴"
+        software = "✅" if s.get("software_running") else "❌"
+
+        lines.append(
+            f"{idx}. {online} {software} **ID:** `{screen_id}`\n"
+            f"   Hostname: `{hostname}`\n"
+            f"   Команда: `/forget {screen_id}`\n"
+        )
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
+
+
 @dp.message(Command("forget"))
 async def forget_cmd(message: Message):
     parts = message.text.split(maxsplit=1)
@@ -300,9 +330,13 @@ async def forget_cmd(message: Message):
     remember_chat(message)
     screen_id = parts[1].strip()
     
+    # Логируем что пытаемся удалить
+    logger.info("Attempting to delete screen: '%s' (len=%d)", screen_id, len(screen_id))
+
     # URL-encode специальных символов для HTTP запроса
     from urllib.parse import quote
     encoded_screen_id = quote(screen_id, safe='')
+    logger.info("Encoded screen_id: '%s'", encoded_screen_id)
     
     try:
         result = await backend_delete(f"/api/screen/{encoded_screen_id}")
@@ -319,6 +353,7 @@ async def forget_cmd(message: Message):
         )
             
     except Exception as ex:
+        logger.exception("Delete failed for '%s'", screen_id)
         error_msg = str(ex)
         
         # Если экран не найден в БД - всё равно пытаемся удалить из кеша
@@ -327,7 +362,7 @@ async def forget_cmd(message: Message):
             
             if was_in_cache:
                 del PREV_STATUS[screen_id]
-                logger.info("Removed %s from PREV_STATUS cache (not in DB)", screen_id)
+                logger.info("Removed %s from cache (not in DB)", screen_id)
             
             # Показываем список доступных экранов
             try:
