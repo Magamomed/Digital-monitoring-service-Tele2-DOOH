@@ -102,7 +102,8 @@ async def start(message: Message):
         "/getip <id> - IP для SSH\n"
         "/listips - все IP\n"
         "/listall - все экраны\n"
-        "/forget <id> - удалить"
+        "/forget <id> - удалить\n"
+        "/cleanup - удалить все оффлайн экраны"
     )
 
 
@@ -405,6 +406,63 @@ async def forget_cmd(message: Message):
             await message.answer(f"❌ Ошибка удаления: {ex}")
 
 # -------------------- Алерты --------------------
+
+
+@dp.message(Command("cleanup"))
+async def cleanup_cmd(message: Message):
+    """Удалить все оффлайн экраны из базы данных."""
+    remember_chat(message)
+
+    try:
+        screens = await backend_get("/api/status")
+
+        if not screens:
+            return await message.answer("ℹ️ База данных пуста.")
+
+        offline = [s for s in screens if not s.get("online")]
+
+        if not offline:
+            return await message.answer("✅ Все экраны онлайн. Нечего удалять.")
+
+        offline_list = "\n".join(
+            [f"• `{s['screen_id']}` ({s.get('hostname', 'N/A')})" for s in offline]
+        )
+
+        await message.answer(
+            f"🗑 **Найдено оффлайн экранов: {len(offline)}**\n\n"
+            f"{offline_list}\n\n"
+            "Удаляю...",
+            parse_mode="Markdown",
+        )
+
+        deleted = []
+        failed = []
+
+        for s in offline:
+            screen_id = s["screen_id"]
+            try:
+                encoded_id = quote(screen_id, safe="")
+                await backend_delete(f"/api/screen/{encoded_id}")
+                deleted.append(screen_id)
+
+                if screen_id in PREV_STATUS:
+                    del PREV_STATUS[screen_id]
+            except Exception as e:
+                logger.error("Failed to delete %s: %s", screen_id, e)
+                failed.append(screen_id)
+
+        result_msg = f"✅ **Удалено: {len(deleted)}**\n"
+
+        if deleted:
+            result_msg += "\n".join([f"• `{sid}`" for sid in deleted])
+
+        if failed:
+            result_msg += f"\n\n❌ **Ошибки: {len(failed)}**\n"
+            result_msg += "\n".join([f"• `{sid}`" for sid in failed])
+
+        await message.answer(result_msg, parse_mode="Markdown")
+    except Exception as ex:
+        await message.answer(f"❌ Ошибка: {ex}")
 
 
 async def poll_alerts(interval: int = 20):
