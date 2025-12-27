@@ -6,7 +6,9 @@ import asyncio
 import aiohttp
 import logging
 import time
+import re
 from typing import Dict, List, Iterable
+from urllib.parse import quote
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
@@ -27,6 +29,12 @@ PREV_STATUS: Dict[str, dict] = {}  # screen_id -> последнее состо�
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("bot")
+
+def normalize_screen_id(raw_id: str) -> str:
+    """Normalize screen_id in the same way as backend/agent."""
+    normalized = re.sub(r"[^\w\s-]", "", raw_id)
+    normalized = re.sub(r"[\s_-]+", "_", normalized)
+    return normalized.lower().strip("_")
 
 
 # -------------------- HTTP обёртки --------------------
@@ -328,13 +336,17 @@ async def forget_cmd(message: Message):
         return await message.answer("Укажи экран: /forget <screen_id>")
 
     remember_chat(message)
-    screen_id = parts[1].strip()
+    screen_id_raw = parts[1].strip()
+    screen_id = normalize_screen_id(screen_id_raw)
     
     # Логируем что пытаемся удалить
-    logger.info("Attempting to delete screen: '%s' (len=%d)", screen_id, len(screen_id))
+    logger.info(
+        "Attempting to delete screen: '%s' -> normalized: '%s'",
+        screen_id_raw,
+        screen_id,
+    )
 
     # URL-encode специальных символов для HTTP запроса
-    from urllib.parse import quote
     encoded_screen_id = quote(screen_id, safe='')
     logger.info("Encoded screen_id: '%s'", encoded_screen_id)
     
