@@ -384,15 +384,10 @@ def screen_delete(screen_id: str):
 
     try:
         with get_connection() as conn:
-            all_screens = conn.execute("SELECT screen_id FROM screens").fetchall()
-            logger.info("Available screens in DB: %s", [row[0] for row in all_screens])
-
             cur = conn.execute(
                 "DELETE FROM screens WHERE screen_id = ?", (normalized_id,)
             )
-            if cur.rowcount == 0:
-                logger.warning("Screen '%s' not found in DB", normalized_id)
-                raise HTTPException(404, f"Screen not found: {normalized_id}")
+            deleted_count = cur.rowcount
 
             conn.execute(
                 "DELETE FROM heartbeat_history WHERE screen_id = ?",
@@ -406,14 +401,19 @@ def screen_delete(screen_id: str):
                 """,
                 (normalized_id, datetime.utcnow().isoformat()),
             )
-            logger.info("Screen '%s' deleted successfully", normalized_id)
-    except HTTPException:
-        raise
+
+            if deleted_count == 0:
+                logger.warning(
+                    "Screen '%s' was not in DB, but added to deleted list",
+                    normalized_id,
+                )
+            else:
+                logger.info("Screen '%s' deleted successfully", normalized_id)
     except Exception as e:
         logger.exception("Failed to delete screen '%s'", normalized_id)
         raise HTTPException(500, f"Database error: {str(e)}")
 
-    return {"ok": True, "screen_id": normalized_id}
+    return {"ok": True, "screen_id": normalized_id, "was_in_db": deleted_count > 0}
 
 
 # Ensure database schema exists on import/startup.
