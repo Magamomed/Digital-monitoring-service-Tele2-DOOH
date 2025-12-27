@@ -232,12 +232,12 @@ def heartbeat(hb: Heartbeat):
     try:
         with get_connection() as conn:
             _cleanup_deleted_screens(conn, now)
-            if _is_screen_deleted(conn, normalized_id, now):
-                logger.warning(
-                    "Rejected heartbeat for deleted screen_id='%s'",
-                    normalized_id,
-                )
-                raise HTTPException(404, "Screen deleted")
+            # if _is_screen_deleted(conn, normalized_id, now):
+            #     logger.warning(
+            #         "Rejected heartbeat for deleted screen_id='%s'",
+            #         normalized_id,
+            #     )
+            #     raise HTTPException(404, "Screen deleted")
             conn.execute(
                 """
                 INSERT INTO screens (
