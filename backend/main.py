@@ -43,8 +43,15 @@ def normalize_screen_id(raw_id: str) -> str:
 
 
 def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(BACKEND_DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(
+        BACKEND_DB_PATH, 
+        timeout=30.0,
+        check_same_thread=False,
+        isolation_level=None  # автокоммит для упрощения
+    )
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
