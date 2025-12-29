@@ -124,8 +124,7 @@ async def status(message: Message):
         cam_flag = " CAM" if s.get("camera_issue") else ""
         hdmi_flag = " HDMI" if s.get("hdmi_issue") else ""
         
-        display = s.get("display_name") or s.get("hostname") or s["screen_id"]
-        lines.append(f"{emoji} *{display}*{cam_flag}{hdmi_flag}")
+        lines.append(f"{emoji} *{s['screen_id']}* (`{s['hostname']}`){cam_flag}{hdmi_flag}")
         
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
@@ -484,7 +483,6 @@ async def poll_alerts(interval: int = 20):
 
         for s in screens:
             screen_id = s["screen_id"]
-            display_name = s.get("display_name") or s.get("hostname") or screen_id
             ok_now = s["online"] and s["software_running"]
             cam_issue_now = s.get("camera_issue", False)
             cam_devices_now = infer_devices(s.get("camera_issue_devices", []), s.get("camera_alerts", []))
@@ -508,7 +506,6 @@ async def poll_alerts(interval: int = 20):
                     reasons.append("ПО не работает")
                 reason_text = "; ".join(reasons) if reasons else "причина неизвестна"
                 msg = f"⚠️ Экран {screen_id} упал: {reason_text}. Посмотрите логи: /log {screen_id}"
-                msg = msg.replace(screen_id, display_name, 1)
                 logger.warning("Alert down: %s (%s)", screen_id, reason_text)
                 for chat_id in target_chats:
                     try:
@@ -518,7 +515,6 @@ async def poll_alerts(interval: int = 20):
 
             if prev_ok is False and ok_now:
                 msg = f"🟢 Экран {screen_id} восстановился: онлайн, ПО запущено."
-                msg = msg.replace(screen_id, display_name, 1)
                 logger.info("Alert up: %s", screen_id)
                 for chat_id in target_chats:
                     try:
@@ -540,7 +536,6 @@ async def poll_alerts(interval: int = 20):
                 if should_alert_camera:
                     device_text = ", ".join(cam_devices_now) if cam_devices_now else "USB камера"
                     msg = f"⚠️ Проблема с {device_text} на {screen_id}. Посмотрите логи: /log {screen_id}"
-                    msg = msg.replace(screen_id, display_name, 1)
                     logger.warning("Camera alert %s devices=%s targets=%s", screen_id, cam_devices_now, target_chats)
                     if target_chats:
                         for chat_id in target_chats:
@@ -556,7 +551,6 @@ async def poll_alerts(interval: int = 20):
                 if prev_cam_issue:
                     device_text = ", ".join(prev_cam_devices or cam_devices_now or []) or "USB камера"
                     msg = f"🟢 {device_text} восстановились на {screen_id}."
-                    msg = msg.replace(screen_id, display_name, 1)
                     logger.info("Camera recovered %s devices=%s targets=%s", screen_id, prev_cam_devices or cam_devices_now, target_chats)
                     if target_chats:
                         for chat_id in target_chats:
@@ -584,7 +578,6 @@ async def poll_alerts(interval: int = 20):
                 if should_alert_hdmi:
                     details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "нет статуса"
                     msg = f"⚠️ HDMI проблема на {screen_id}: {details}"
-                    msg = msg.replace(screen_id, display_name, 1)
                     logger.warning("HDMI alert %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
                     if target_chats:
                         for chat_id in target_chats:
@@ -598,7 +591,6 @@ async def poll_alerts(interval: int = 20):
                 if prev_hdmi_issue:
                     details = "; ".join(hdmi_connectors_now) if hdmi_connectors_now else "статус не получен"
                     msg = f"✅ HDMI восстановлен на {screen_id}: {details}"
-                    msg = msg.replace(screen_id, display_name, 1)
                     logger.info("HDMI recovered %s connectors=%s targets=%s", screen_id, hdmi_connectors_now, target_chats)
                     if target_chats:
                         for chat_id in target_chats:
