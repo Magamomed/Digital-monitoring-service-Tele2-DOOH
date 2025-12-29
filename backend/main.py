@@ -331,6 +331,7 @@ def status():
             {
                 "screen_id": screen["screen_id"],
                 "hostname": screen["hostname"],
+                "display_name": screen["hostname"],
                 "online": online,
                 "software_running": screen["software_running"],
                 "camera_issue": screen.get("camera_issue", False),
